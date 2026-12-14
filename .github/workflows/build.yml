@@ -1,46 +1,574 @@
-
-name: Build U SHORT APK
-
+name: Build APK
 on:
-  workflow_dispatch:
   push:
-    branches:
-      - main
-
-permissions:
-  contents: read
-
+  workflow_dispatch:
 jobs:
-  build:
+  apk:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: subosito/flutter-action@v2
+        with: { channel: stable }
+      - name: Write project files
+        run: |
+          mkdir -p lib
+          cat > pubspec.yaml <<'PUBSPEC_END'
+          name: mushaf
+          description: Mushaf - Quran memorization app
+          publish_to: none
+          version: 1.0.0+1
+          environment:
+            sdk: ">=3.4.0 <4.0.0"
+          dependencies:
+            flutter:
+              sdk: flutter
+            flutter_localizations:
+              sdk: flutter
+            shared_preferences: ^2.3.0
+            audioplayers: ^6.1.0
+            adhan: ^2.0.0+1
+            geolocator: ^13.0.0
+          flutter:
+            uses-material-design: true
+            assets:
+              - assets/quran.json
+              - assets/tafsir.json
+              - assets/simple.json
+          PUBSPEC_END
+          cat > lib/main.dart <<'DART_END'
+          import 'dart:convert';
+          import 'package:audioplayers/audioplayers.dart';
+          import 'package:flutter/material.dart';
+          import 'package:flutter/services.dart';
+          import 'package:flutter_localizations/flutter_localizations.dart';
+          import 'package:shared_preferences/shared_preferences.dart';
+          import 'package:adhan/adhan.dart';
+          import 'package:geolocator/geolocator.dart';
 
-      - name: Set up Java
-        uses: actions/setup-java@v4
+          const teal = Color(0xFF0B6E6E), gold = Color(0xFFC9A227);
+          const reciters = {
+            'ياسر الدوسري': 'Yasser_Ad-Dussary_128kbps',
+            'المنشاوي': 'Minshawy_Murattal_128kbps',
+            'عبد الباسط': 'Abdul_Basit_Murattal_192kbps',
+            'الحصري': 'Husary_128kbps',
+          };
+          late SharedPreferences prefs;
+          late List surahs, tafsir, simple;
+
+          Future<List> load(String f) async =>
+              jsonDecode(await rootBundle.loadString('assets/$f'))['data']['surahs'];
+
+          Set<String> memorized() => (prefs.getStringList('mem') ?? []).toSet();
+
+          Future<void> main() async {
+            WidgetsFlutterBinding.ensureInitialized();
+            prefs = await SharedPreferences.getInstance();
+            surahs = await load('quran.json');
+            tafsir = await load('tafsir.json');
+            simple = await load('simple.json');
+            runApp(const App());
+          }
+
+          ThemeData theme(Brightness b) => ThemeData(
+              colorScheme: ColorScheme.fromSeed(seedColor: teal, secondary: gold, brightness: b));
+
+          class App extends StatelessWidget {
+            const App({super.key});
+            @override
+            Widget build(BuildContext context) => MaterialApp(
+                  title: 'مصحف',
+                  debugShowCheckedModeBanner: false,
+                  theme: theme(Brightness.light),
+                  darkTheme: theme(Brightness.dark),
+                  locale: const Locale('ar'),
+                  supportedLocales: const [Locale('ar')],
+                  localizationsDelegates: GlobalMaterialLocalizations.delegates,
+                  home: const Home(),
+                );
+          }
+
+          class Home extends StatefulWidget {
+            const Home({super.key});
+            @override
+            State<Home> createState() => _HomeState();
+          }
+
+          class _HomeState extends State<Home> {
+            int tab = 0, count = 0;
+            String q = '';
+
+            Future<void> open(int i, [int at = 0]) async {
+              await Navigator.push(context, MaterialPageRoute(builder: (_) => Surah(i, at)));
+              setState(() {});
+            }
+
+            Widget list() {
+              final found = [
+                for (var i = 0; i < surahs.length; i++)
+                  if ('${surahs[i]['number']} ${surahs[i]['name']}'
+                      .replaceAll(RegExp(r'[\u064B-\u065F\u0670\u06D6-\u06ED]'), '')
+                      .replaceAll(RegExp('[أإآٱ]'), 'ا')
+                      .contains(q.replaceAll(RegExp('[أإآ]'), 'ا')))
+                    i
+              ];
+              final last = prefs.getInt('lastS');
+              final mem = memorized().length;
+              return Column(children: [
+                Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: TextField(
+                    decoration: const InputDecoration(
+                        hintText: 'ابحث باسم السورة أو رقمها', prefixIcon: Icon(Icons.search)),
+                    onChanged: (v) => setState(() => q = v),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: LinearProgressIndicator(value: mem / 6236, color: gold),
+                ),
+                Text('حفظت $mem من 6236 آية'),
+                if (last != null)
+                  ListTile(
+                    leading: const Icon(Icons.bookmark, color: gold),
+                    title: Text('متابعة: ${surahs[last]['name']}'),
+                    onTap: () => open(last, prefs.getInt('lastA') ?? 0),
+                  ),
+                Expanded(
+                  child: ListView.builder(
+                    itemCount: found.length,
+                    itemBuilder: (_, n) {
+                      final s = surahs[found[n]];
+                      return ListTile(
+                        leading: CircleAvatar(child: Text('${s['number']}')),
+                        title: Text(s['name'], style: const TextStyle(fontSize: 22)),
+                        subtitle: Text('${s['ayahs'].length} آية'),
+                        onTap: () => open(found[n]),
+                      );
+                    },
+                  ),
+                ),
+              ]);
+            }
+
+            Widget tasbeeh() => InkWell(
+                  onTap: () {
+                    HapticFeedback.lightImpact();
+                    setState(() => count++);
+                  },
+                  child: Center(
+                    child: Column(mainAxisSize: MainAxisSize.min, children: [
+                      Text('$count', style: const TextStyle(fontSize: 96, color: teal)),
+                      const Text('اضغط للتسبيح'),
+                      TextButton(
+                          onPressed: () => setState(() => count = 0), child: const Text('تصفير')),
+                    ]),
+                  ),
+                );
+
+            @override
+            Widget build(BuildContext context) => Scaffold(
+                  appBar: AppBar(title: const Text('مصحف')),
+                  body: [list, () => const Review(), () => const Search(), () => const Prayer(), tasbeeh][tab](),
+                  bottomNavigationBar: NavigationBar(
+                    selectedIndex: tab,
+                    onDestinationSelected: (i) => setState(() => tab = i),
+                    destinations: const [
+                      NavigationDestination(icon: Icon(Icons.menu_book), label: 'المصحف'),
+                      NavigationDestination(icon: Icon(Icons.replay), label: 'المراجعة'),
+                      NavigationDestination(icon: Icon(Icons.search), label: 'البحث'),
+                      NavigationDestination(icon: Icon(Icons.mosque), label: 'الصلاة'),
+                      NavigationDestination(icon: Icon(Icons.touch_app), label: 'السبحة'),
+                    ],
+                  ),
+                );
+          }
+
+          class Surah extends StatefulWidget {
+            final int index, start;
+            const Surah(this.index, this.start, {super.key});
+            @override
+            State<Surah> createState() => _SurahState();
+          }
+
+          class _SurahState extends State<Surah> {
+            final player = AudioPlayer();
+            bool hide = false;
+            final shown = <int>{};
+            int? playing;
+            int repeat = 1, played = 0;
+            String reciter = prefs.getString('reciter') ?? reciters.keys.first;
+            List get ayahs => surahs[widget.index]['ayahs'];
+
+            @override
+            void initState() {
+              super.initState();
+              player.onPlayerComplete.listen((_) {
+                final i = playing;
+                if (i == null) return;
+                played++;
+                if (played < repeat) {
+                  play(i, again: true);
+                } else if (i + 1 < ayahs.length) {
+                  play(i + 1);
+                } else {
+                  setState(() => playing = null);
+                }
+              });
+            }
+
+            @override
+            void dispose() {
+              player.dispose();
+              super.dispose();
+            }
+
+            Future<void> play(int i, {bool again = false}) async {
+              if (!again) played = 0;
+              setState(() => playing = i);
+              String p(int n) => n.toString().padLeft(3, '0');
+              final url = 'https://everyayah.com/data/${reciters[reciter]}/'
+                  '${p(widget.index + 1)}${p(ayahs[i]['numberInSurah'])}.mp3';
+              try {
+                await player.stop();
+                await player.play(UrlSource(url));
+              } catch (_) {
+                if (!mounted) return;
+                setState(() => playing = null);
+                ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('تعذر تشغيل الصوت، تأكد من الإنترنت')));
+              }
+            }
+
+            Future<void> mark(int i, bool ok) async {
+              final m = memorized();
+              final k = '${widget.index}:$i';
+              ok ? m.add(k) : m.remove(k);
+              await prefs.setStringList('mem', m.toList());
+              await schedule(k, ok);
+              if (mounted) setState(() {});
+            }
+
+            void details(int i) {
+              prefs.setInt('lastS', widget.index);
+              prefs.setInt('lastA', i);
+              showModalBottomSheet(
+                context: context,
+                isScrollControlled: true,
+                builder: (c) => SafeArea(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(20),
+                    child: Column(children: [
+                      const Text('التفسير الميسر', style: TextStyle(color: gold, fontSize: 18)),
+                      Text(tafsir[widget.index]['ayahs'][i]['text'],
+                          style: const TextStyle(fontSize: 18, height: 1.8)),
+                      Wrap(spacing: 8, children: [
+                        FilledButton(
+                            onPressed: () {
+                              Navigator.pop(c);
+                              play(i);
+                            },
+                            child: const Text('استمع')),
+                        OutlinedButton(
+                            onPressed: () {
+                              Navigator.pop(c);
+                              mark(i, true);
+                            },
+                            child: const Text('حفظتها')),
+                        TextButton(
+                            onPressed: () {
+                              Navigator.pop(c);
+                              mark(i, false);
+                            },
+                            child: const Text('تحتاج مراجعة')),
+                      ]),
+                    ]),
+                  ),
+                ),
+              );
+            }
+
+            Widget tile(int i, Set<String> mem) {
+              final hidden = hide && !shown.contains(i);
+              return Card(
+                color: playing == i ? Theme.of(context).colorScheme.primaryContainer : null,
+                child: ListTile(
+                  title: Text(
+                    hidden
+                        ? 'سمّع الآية ${ayahs[i]['numberInSurah']} ثم اضغط للتأكد'
+                        : '${ayahs[i]['text']} ﴿${ayahs[i]['numberInSurah']}﴾',
+                    style: TextStyle(fontSize: hidden ? 16 : 26, height: 2),
+                  ),
+                  trailing: mem.contains('${widget.index}:$i')
+                      ? const Icon(Icons.check_circle, color: gold)
+                      : null,
+                  onTap: () => hidden ? setState(() => shown.add(i)) : details(i),
+                ),
+              );
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              final mem = memorized();
+              return Scaffold(
+                appBar: AppBar(title: Text(surahs[widget.index]['name']), actions: [
+                  IconButton(
+                    tooltip: 'وضع التسميع',
+                    icon: Icon(hide ? Icons.visibility_off : Icons.visibility),
+                    onPressed: () => setState(() {
+                      hide = !hide;
+                      shown.clear();
+                    }),
+                  ),
+                ]),
+                body: Column(children: [
+                  Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+                    DropdownButton<String>(
+                      value: reciter,
+                      items: [for (final r in reciters.keys) DropdownMenuItem(value: r, child: Text(r))],
+                      onChanged: (v) {
+                        setState(() => reciter = v!);
+                        prefs.setString('reciter', v!);
+                      },
+                    ),
+                    DropdownButton<int>(
+                      value: repeat,
+                      items: [
+                        for (final n in [1, 3, 5, 10])
+                          DropdownMenuItem(value: n, child: Text('تكرار $n'))
+                      ],
+                      onChanged: (v) => setState(() => repeat = v!),
+                    ),
+                    IconButton(
+                      icon: Icon(playing == null ? Icons.play_arrow : Icons.stop),
+                      onPressed: () async {
+                        if (playing == null) {
+                          play(widget.start);
+                        } else {
+                          setState(() => playing = null);
+                          await player.stop();
+                        }
+                      },
+                    ),
+                  ]),
+                  Expanded(
+                    // تفتح من آخر آية وقفت عندها، وما قبلها متاح بالتمرير لأعلى
+                    child: CustomScrollView(center: const ValueKey('start'), slivers: [
+                      SliverList.builder(
+                        itemCount: widget.start,
+                        itemBuilder: (_, n) => tile(widget.start - 1 - n, mem),
+                      ),
+                      SliverList.builder(
+                        key: const ValueKey('start'),
+                        itemCount: ayahs.length - widget.start,
+                        itemBuilder: (_, n) => tile(widget.start + n, mem),
+                      ),
+                    ]),
+                  ),
+                ]),
+              );
+            }
+          }
+
+          // ---------- المراجعة المتباعدة ----------
+          const steps = [1, 3, 7, 14, 30, 60];
+          int today() => DateTime.now().millisecondsSinceEpoch ~/ Duration.millisecondsPerDay;
+          Map<String, dynamic> plan() => jsonDecode(prefs.getString('plan') ?? '{}');
+
+          Future<void> schedule(String key, bool ok, {bool advance = false}) async {
+            final p = plan();
+            final old = p[key] == null ? 0 : p[key][0] as int;
+            final level = !ok ? 0 : (advance ? (old + 1).clamp(0, steps.length - 1).toInt() : old);
+            p[key] = [level, today() + (ok ? steps[level] : 1)];
+            await prefs.setString('plan', jsonEncode(p));
+          }
+
+          class Review extends StatefulWidget {
+            const Review({super.key});
+            @override
+            State<Review> createState() => _ReviewState();
+          }
+
+          class _ReviewState extends State<Review> {
+            bool reveal = false;
+
+            Future<void> answer(String key, bool ok) async {
+              await schedule(key, ok, advance: true);
+              if (mounted) setState(() => reveal = false);
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              final due = plan().entries.where((e) => e.value[1] <= today()).map((e) => e.key).toList();
+              if (due.isEmpty) {
+                return const Center(child: Text('لا توجد مراجعة اليوم. احفظ آيات جديدة من المصحف.'));
+              }
+              final k = due.first.split(':').map(int.parse).toList();
+              final s = surahs[k[0]];
+              return ListView(padding: const EdgeInsets.all(20), children: [
+                Text('المتبقي اليوم: ${due.length}'),
+                Text('${s['name']} - الآية ${k[1] + 1}', style: const TextStyle(fontSize: 22, color: gold)),
+                const SizedBox(height: 24),
+                Text(reveal ? s['ayahs'][k[1]]['text'] : 'سمّع الآية من حفظك ثم اكشفها',
+                    style: TextStyle(fontSize: reveal ? 28 : 18, height: 2)),
+                const SizedBox(height: 24),
+                if (!reveal)
+                  FilledButton(onPressed: () => setState(() => reveal = true), child: const Text('اكشف الآية'))
+                else ...[
+                  FilledButton(onPressed: () => answer(due.first, true), child: const Text('سمّعتها صح')),
+                  OutlinedButton(onPressed: () => answer(due.first, false), child: const Text('أخطأت')),
+                ],
+              ]);
+            }
+          }
+
+          // ---------- البحث في الآيات ----------
+          String norm(String t) => t
+              .replaceAll(RegExp(r'[\u064B-\u065F\u0670\u06D6-\u06ED]'), '')
+              .replaceAll(RegExp('[أإآٱ]'), 'ا');
+
+          class Search extends StatefulWidget {
+            const Search({super.key});
+            @override
+            State<Search> createState() => _SearchState();
+          }
+
+          class _SearchState extends State<Search> {
+            List<List<int>> hits = [];
+
+            void run(String v) {
+              final q = norm(v.trim());
+              final found = <List<int>>[];
+              if (q.length > 1) {
+                for (var s = 0; s < simple.length; s++) {
+                  final a = simple[s]['ayahs'];
+                  for (var i = 0; i < a.length; i++) {
+                    if (norm(a[i]['text']).contains(q)) found.add([s, i]);
+                  }
+                }
+              }
+              setState(() => hits = found);
+            }
+
+            @override
+            Widget build(BuildContext context) => Column(children: [
+                  Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: TextField(
+                        onChanged: run,
+                        decoration: const InputDecoration(hintText: 'ابحث بكلمة من الآية')),
+                  ),
+                  Text('النتائج: ${hits.length}'),
+                  Expanded(
+                    child: ListView.builder(
+                      itemCount: hits.length,
+                      itemBuilder: (_, n) {
+                        final s = hits[n][0], i = hits[n][1];
+                        return ListTile(
+                          title: Text(surahs[s]['ayahs'][i]['text']),
+                          subtitle: Text('${surahs[s]['name']} - ${i + 1}'),
+                          onTap: () => Navigator.push(
+                              context, MaterialPageRoute(builder: (_) => Surah(s, i))),
+                        );
+                      },
+                    ),
+                  ),
+                ]);
+          }
+
+          // ---------- الصلاة والقبلة ----------
+          class Prayer extends StatefulWidget {
+            const Prayer({super.key});
+            @override
+            State<Prayer> createState() => _PrayerState();
+          }
+
+          class _PrayerState extends State<Prayer> {
+            static const methods = {
+              'الهيئة المصرية': CalculationMethod.egyptian,
+              'أم القرى': CalculationMethod.umm_al_qura,
+              'رابطة العالم الإسلامي': CalculationMethod.muslim_world_league,
+            };
+            String method = prefs.getString('method') ?? methods.keys.first;
+            String? error;
+
+            Future<void> locate() async {
+              try {
+                var p = await Geolocator.checkPermission();
+                if (p == LocationPermission.denied) p = await Geolocator.requestPermission();
+                final pos = await Geolocator.getCurrentPosition();
+                await prefs.setDouble('lat', pos.latitude);
+                await prefs.setDouble('lng', pos.longitude);
+                error = null;
+              } catch (_) {
+                error = 'تعذر تحديد الموقع. فعّل الموقع واسمح للتطبيق ثم حاول مرة أخرى.';
+              }
+              if (mounted) setState(() {});
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              final lat = prefs.getDouble('lat'), lng = prefs.getDouble('lng');
+              final rows = <Widget>[
+                FilledButton(onPressed: locate, child: const Text('تحديد موقعي')),
+                if (error != null) Text(error!),
+              ];
+              if (lat != null && lng != null) {
+                final c = Coordinates(lat, lng);
+                final t = PrayerTimes.today(c, methods[method]!.getParameters());
+                final times = {
+                  'الفجر': t.fajr,
+                  'الشروق': t.sunrise,
+                  'الظهر': t.dhuhr,
+                  'العصر': t.asr,
+                  'المغرب': t.maghrib,
+                  'العشاء': t.isha,
+                };
+                rows.addAll([
+                  DropdownButton<String>(
+                    value: method,
+                    items: [for (final m in methods.keys) DropdownMenuItem(value: m, child: Text(m))],
+                    onChanged: (v) {
+                      setState(() => method = v!);
+                      prefs.setString('method', v!);
+                    },
+                  ),
+                  for (final e in times.entries)
+                    ListTile(
+                      title: Text(e.key),
+                      trailing: Text(TimeOfDay.fromDateTime(e.value).format(context)),
+                    ),
+                  Text('القبلة: ${Qibla(c).direction.round()}° من الشمال باتجاه عقارب الساعة'),
+                ]);
+              }
+              return ListView(padding: const EdgeInsets.all(16), children: rows);
+            }
+          }
+          DART_END
+      - name: Create Android project
+        run: |
+          flutter create --platforms=android --project-name mushaf .
+          rm -rf test
+          M=android/app/src/main/AndroidManifest.xml
+          sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET"\/>\n    <application/' $M
+          sed -i 's/<application/<uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"\/>\n    <application/' $M
+          sed -i 's/android:label="mushaf"/android:label="مصحف"/' $M
+      - name: Download and verify Quran text
+        run: |
+          mkdir -p assets
+          curl -fsSL --retry 3 https://api.alquran.cloud/v1/quran/quran-uthmani -o assets/quran.json
+          curl -fsSL --retry 3 https://api.alquran.cloud/v1/quran/ar.muyassar -o assets/tafsir.json
+          curl -fsSL --retry 3 https://api.alquran.cloud/v1/quran/quran-simple-clean -o assets/simple.json
+          python3 - <<'PY'
+          import json
+          for f in ('assets/quran.json','assets/tafsir.json','assets/simple.json'):
+              s=json.load(open(f,encoding='utf-8'))['data']['surahs']
+              assert len(s)==114 and sum(len(x['ayahs']) for x in s)==6236, f
+          PY
+      - run: flutter pub get
+      - run: flutter build apk --release
+      - uses: actions/upload-artifact@v4
         with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v4
-        with:
-          accept-android-sdk-licenses: true
-          log-accepted-android-sdk-licenses: false
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.10.2'
-
-      - name: Build APK
-        run: gradle assembleDebug
-
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: U-SHORT-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
-          
+          name: mushaf-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
